@@ -167,14 +167,6 @@ jobs:
           mkdir -p app/src/main/assets
           curl -L -f "https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-Country.mmdb" -o app/src/main/assets/GeoLite2-Country.mmdb
 
-      - name: Fetch extra entries
-        continue-on-error: true
-        uses: actions/checkout@v4
-        with:
-          repository: shirokhorshid/shirokhorshid-data
-          token: ${{ secrets.DATA_REPO_TOKEN }}
-          path: extra-data
-
       - name: Fetch server entries
         run: |
           if [ -n "$FETCH_SCRIPT" ]; then
@@ -274,6 +266,11 @@ jobs:
           export PSIPHON_EMBEDDED_SERVER_LIST_FILE=server_entries.txt
           export APP_VERSION_NAME=${{ steps.version.outputs.calver }}
           export APP_VERSION_RUN=${{ github.run_number }}
+          
+          export PSIPHON_PROPAGATION_CHANNEL_ID=${PSIPHON_PROPAGATION_CHANNEL_ID:-"FFFFFFFFFFFFFFFF"}
+          export PSIPHON_SPONSOR_ID=${PSIPHON_SPONSOR_ID:-"FFFFFFFFFFFFFFFF"}
+          export PSIPHON_CLIENT_VERSION=${PSIPHON_CLIENT_VERSION:-"1"}
+          
           if [ "${{ inputs.clean_build }}" = "true" ]; then
             ./gradlew clean assembleRelease
           else
