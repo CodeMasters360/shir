@@ -162,10 +162,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq libtinfo5 python3-pip
 
-      - name: Download GeoLite2 database
+      - name: Download GeoLite2-Country
         run: |
-          curl -sL "https://download.maxmind.com/app/geoip_download?edition_id=GeoLite2-Country&license_key=${{ secrets.MAXMIND_LICENSE_KEY }}&suffix=tar.gz" \
-            | tar xz --strip-components=1 --wildcards '*/GeoLite2-Country.mmdb'
+          mkdir -p app/src/main/assets
+          curl -sL "https://download.maxmind.com/app/geoip_download?edition_id=GeoLite2-Country&license_key=${{ secrets.MAXMIND_KEY }}&suffix=tar.gz" | tar xz --strip-components=1 --wildcards '*/GeoLite2-Country.mmdb'
           mv GeoLite2-Country.mmdb app/src/main/assets/GeoLite2-Country.mmdb
 
       - name: Fetch extra entries
