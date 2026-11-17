@@ -151,7 +151,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          repository: shirokhorshid/shirokhorshid-android   # <-- فقط این دو خط اضافه شد
+          repository: shirokhorshid/shirokhorshid-android 
 
       - name: Download AAR artifact
         uses: actions/download-artifact@v4
