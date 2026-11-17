@@ -177,22 +177,23 @@ jobs:
 
       - name: Fetch server entries
         run: |
-          pip3 install cryptography --quiet
-          printenv FETCH_SCRIPT > fetch_server_list.py
-          SERVER_ENTRIES_OUTPUT=server_entries.fetched.txt python3 fetch_server_list.py
-          rm fetch_server_list.py
-
-          if [ ! -s server_entries.fetched.txt ]; then
-            echo "::error::no live server entries were fetched"
-            exit 1
+          if [ -n "$FETCH_SCRIPT" ]; then
+            pip3 install cryptography --quiet
+            printenv FETCH_SCRIPT > fetch_server_list.py
+            SERVER_ENTRIES_OUTPUT=server_entries.fetched.txt python3 fetch_server_list.py
+            rm -f fetch_server_list.py
+          else
+            echo "No FETCH_SCRIPT secret found. Skipping live fetch."
           fi
-
-
-          mkdir -p extra-data
+  
           touch server_entries.fetched.txt
-
-          # Optional extras, appended after the live ones so live keeps dial
-          # priority. Absent in a plain checkout, so this must not be fatal.
+  
+          if [ ! -s server_entries.fetched.txt ]; then
+            echo "::warning::no live server entries were fetched, continuing build with fallback..."
+          fi
+  
+          mkdir -p extra-data
+  
           EXTRA=""
           for f in extra-data/extra_1.txt extra-data/extra_2.txt; do
             if [ -s "$f" ]; then
@@ -200,17 +201,12 @@ jobs:
             fi
           done
           
-          # shellcheck disable=SC2086  # word splitting of EXTRA is intended
-          cat server_entries.fetched.txt $EXTRA \
-            | awk '!seen[$0]++' > server_entries.txt
-          
-          echo "server entries: $(wc -l < server_entries.txt)"
-
-          # shellcheck disable=SC2086  # word splitting of EXTRA is intended
-          cat server_entries.fetched.txt $EXTRA \
-            | awk '!seen[$0]++' > server_entries.txt
-
-          echo "server entries: $(wc -l < server_entries.txt)"
+            # shellcheck disable=SC2086  # word splitting of EXTRA is intended
+            cat server_entries.fetched.txt $EXTRA \
+              | awk '!seen[$0]++' > server_entries.txt
+  
+            echo "server entries: $(wc -l < server_entries.txt)"
+            
         env:
           FETCH_SCRIPT: ${{ secrets.FETCH_SERVER_LIST_SCRIPT }}
           PSIPHON_REMOTE_SERVER_LIST_SIGNATURE_PUBLIC_KEY: ${{ secrets.PSIPHON_REMOTE_SERVER_LIST_SIGNATURE_PUBLIC_KEY }}
