@@ -185,28 +185,26 @@ jobs:
           else
             echo "No FETCH_SCRIPT secret found. Skipping live fetch."
           fi
-  
+
           touch server_entries.fetched.txt
-  
+
           if [ ! -s server_entries.fetched.txt ]; then
             echo "::warning::no live server entries were fetched, continuing build with fallback..."
           fi
-  
+
           mkdir -p extra-data
-  
+
           EXTRA=""
           for f in extra-data/extra_1.txt extra-data/extra_2.txt; do
             if [ -s "$f" ]; then
               EXTRA="$EXTRA $f"
             fi
           done
-          
-            # shellcheck disable=SC2086  # word splitting of EXTRA is intended
-            cat server_entries.fetched.txt $EXTRA \
-              | awk '!seen[$0]++' > server_entries.txt
-  
-            echo "server entries: $(wc -l < server_entries.txt)"
-            
+
+          # shellcheck disable=SC2086
+          cat server_entries.fetched.txt $EXTRA | awk '!seen[$0]++' > server_entries.txt
+
+          echo "Final server entries count: $(wc -l < server_entries.txt)"
         env:
           FETCH_SCRIPT: ${{ secrets.FETCH_SERVER_LIST_SCRIPT }}
           PSIPHON_REMOTE_SERVER_LIST_SIGNATURE_PUBLIC_KEY: ${{ secrets.PSIPHON_REMOTE_SERVER_LIST_SIGNATURE_PUBLIC_KEY }}
@@ -214,11 +212,23 @@ jobs:
 
       - name: Set up signing
         run: |
-          echo "$KEYSTORE_B64" | base64 -d > release.keystore
-          printf 'STORE_FILE=../release.keystore\n' > signing.properties
-          printf 'STORE_PASSWORD=%s\n' "$STORE_PASSWORD" >> signing.properties
-          printf 'KEY_ALIAS=%s\n' "$KEY_ALIAS" >> signing.properties
-          printf 'KEY_PASSWORD=%s\n' "$KEY_PASSWORD" >> signing.properties
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "Decoding keystore from secrets..."
+            echo "$KEYSTORE_B64" | base64 -d > release.keystore
+            printf 'STORE_FILE=../release.keystore\n' > signing.properties
+            printf 'STORE_PASSWORD=%s\n' "$STORE_PASSWORD" >> signing.properties
+            printf 'KEY_ALIAS=%s\n' "$KEY_ALIAS" >> signing.properties
+            printf 'KEY_PASSWORD=%s\n' "$KEY_PASSWORD" >> signing.properties
+          else
+            echo "::warning::No KEYSTORE_BASE64 secret found. Generating temporary release keystore..."
+            keytool -genkey -v -keystore release.keystore -alias releaseKey -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "ShirPassword123" -keypass "ShirPassword123" \
+              -dname "CN=Shir, OU=ShirOKhorshid, O=Shir, L=Tehran, S=Tehran, C=IR"
+            printf 'STORE_FILE=../release.keystore\n' > signing.properties
+            printf 'STORE_PASSWORD=ShirPassword123\n' >> signing.properties
+            printf 'KEY_ALIAS=releaseKey\n' >> signing.properties
+            printf 'KEY_PASSWORD=ShirPassword123\n' >> signing.properties
+          fi
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -251,10 +261,16 @@ jobs:
             exit 0
           fi
           echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;23.1.7779620" "cmake;3.22.1" >/dev/null
+          
+          # Fix permission denied issue
+          chmod +x ./scripts/*.sh 2>/dev/null || true
+          chmod +x ./scripts/build-jndcrash-aar.sh
+          
           ANDROID_NDK_HOME=$ANDROID_HOME/ndk/23.1.7779620 ./scripts/build-jndcrash-aar.sh
 
       - name: Build APK
         run: |
+          chmod +x ./gradlew
           export PSIPHON_EMBEDDED_SERVER_LIST_FILE=server_entries.txt
           export APP_VERSION_NAME=${{ steps.version.outputs.calver }}
           export APP_VERSION_RUN=${{ github.run_number }}
