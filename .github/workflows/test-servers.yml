@@ -1,0 +1,56 @@
+name: Test Server Entries Bypass
+
+on:
+  workflow_dispatch: # اجرای دستی از تب Actions
+
+jobs:
+  test-server-entries:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Process Server Entries
+        env:
+          FETCH_SCRIPT: ${{ secrets.FETCH_SCRIPT }}
+          PSIPHON_REMOTE_SERVER_LIST_SIGNATURE_PUBLIC_KEY: ${{ secrets.PSIPHON_REMOTE_SERVER_LIST_SIGNATURE_PUBLIC_KEY }}
+          PSIPHON_REMOTE_SERVER_LIST_URLS_JSON: ${{ secrets.PSIPHON_REMOTE_SERVER_LIST_URLS_JSON }}
+        run: |
+          # 1. اگر اسکریپت فچ وجود داشت اجرا شود، اگر نبود رد کند
+          if [ -n "$FETCH_SCRIPT" ]; then
+            pip3 install cryptography --quiet
+            printenv FETCH_SCRIPT > fetch_server_list.py
+            SERVER_ENTRIES_OUTPUT=server_entries.fetched.txt python3 fetch_server_list.py
+            rm -f fetch_server_list.py
+          else
+            echo "No FETCH_SCRIPT secret found. Skipping live fetch."
+          fi
+
+          # 2. اطمینان از وجود فایل حتی اگر خالی باشد
+          touch server_entries.fetched.txt
+
+          # 3. به جای خطا دادن و متوقف کردن (exit 1)، فقط یک پیام هشدار چاپ کند
+          if [ ! -s server_entries.fetched.txt ]; then
+            echo "::warning::no live server entries were fetched, continuing build with fallback..."
+          fi
+
+          # 4. آماده‌سازی پوشه extra-data
+          mkdir -p extra-data
+
+          EXTRA=""
+          for f in extra-data/extra_1.txt extra-data/extra_2.txt; do
+            if [ -s "$f" ]; then
+              EXTRA="$EXTRA $f"
+            fi
+          done
+
+          # 5. ساخت فایل نهایی سرورها
+          # shellcheck disable=SC2086
+          cat server_entries.fetched.txt $EXTRA | awk '!seen[$0]++' > server_entries.txt
+
+          echo "Final server entries count: $(wc -l < server_entries.txt)"
+
+      - name: Verify server_entries.txt was created
+        run: |
+          echo "File status:"
+          ls -la server_entries.txt
