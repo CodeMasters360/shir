@@ -187,6 +187,10 @@ jobs:
             exit 1
           fi
 
+
+          mkdir -p extra-data
+          touch server_entries.fetched.txt
+
           # Optional extras, appended after the live ones so live keeps dial
           # priority. Absent in a plain checkout, so this must not be fatal.
           EXTRA=""
@@ -195,6 +199,12 @@ jobs:
               EXTRA="$EXTRA $f"
             fi
           done
+          
+          # shellcheck disable=SC2086  # word splitting of EXTRA is intended
+          cat server_entries.fetched.txt $EXTRA \
+            | awk '!seen[$0]++' > server_entries.txt
+          
+          echo "server entries: $(wc -l < server_entries.txt)"
 
           # shellcheck disable=SC2086  # word splitting of EXTRA is intended
           cat server_entries.fetched.txt $EXTRA \
