@@ -150,6 +150,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          repository: shirokhorshid/shirokhorshid-android   # <-- فقط این دو خط اضافه شد
 
       - name: Download AAR artifact
         uses: actions/download-artifact@v4
@@ -235,14 +237,6 @@ jobs:
           echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
           echo "calver=$CALVER" >> "$GITHUB_OUTPUT"
           echo "tag=v${CALVER}-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-
-      # Keyed on the build script, so changing the pinned upstream commit or the
-      # link flags rebuilds rather than restoring a stale AAR.
-      - name: Restore native library
-        uses: actions/cache@v4
-        with:
-          path: .native/jndcrash-release.aar
-          key: native-${{ runner.os }}-${{ hashFiles('scripts/build-jndcrash-aar.sh') }}
 
       # Decided on the file itself rather than the cache's hit flag, so a
       # half-restored cache can never quietly fall through to the unaligned AAR.
