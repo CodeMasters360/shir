@@ -1,0 +1,37 @@
+name: Extract Psiphon Keys
+
+on:
+  workflow_dispatch: # اجازه اجرای دستی از تب Actions
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download official APK
+        run: |
+          echo "Downloading APK..."
+          curl -L "https://github.com/shirokhorshid/shirokhorshid-android/releases/download/v2026.10.14-2c71930/ShirOKhorshid-2026.10.14.apk" -o app.apk
+
+      - name: Install Apktool and Java
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apktool default-jre
+
+      - name: Decode APK
+        run: |
+          echo "Decoding APK resources..."
+          apktool d app.apk -o decoded_apk
+
+      - name: Search and Print Psiphon Keys
+        run: |
+          echo "=== SEARCHING STRINGS.XML ==="
+          cat decoded_apk/res/values/strings.xml || echo "strings.xml not found"
+          
+          echo "=== SEARCHING ALL XML FILES FOR PUBLIC KEYS ==="
+          grep -rn "MIIC" decoded_apk/ || echo "No MIIC found"
+          
+          echo "=== SEARCHING FOR URLS ==="
+          grep -rn "http" decoded_apk/res/values/ || echo "No URLs found in values"
+          
+          echo "=== LISTING ASSETS ==="
+          find decoded_apk/assets/ -type f 2>/dev/null || echo "No assets folder"
