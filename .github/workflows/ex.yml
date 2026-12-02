@@ -1,37 +1,64 @@
-name: Extract Psiphon Keys
+name: Extract Official Psiphon Keys
 
 on:
   workflow_dispatch: # اجازه اجرای دستی از تب Actions
 
 jobs:
-  extract:
+  extract-official:
     runs-on: ubuntu-latest
     steps:
-      - name: Download official APK
+      - name: Download Official Psiphon APK
         run: |
-          echo "Downloading APK..."
-          curl -L "https://github.com/shirokhorshid/shirokhorshid-android/releases/download/v2026.10.14-2c71930/ShirOKhorshid-2026.10.14.apk" -o app.apk
+          echo "Downloading official APK from psiphon.ca..."
+          curl -L "https://psiphon.ca/PsiphonAndroid.apk" -o official_psiphon.apk
 
-      - name: Install Apktool and Java
+      - name: Install Apktool and Python
         run: |
           sudo apt-get update
-          sudo apt-get install -y apktool default-jre
+          sudo apt-get install -y apktool python3
 
       - name: Decode APK
         run: |
-          echo "Decoding APK resources..."
-          apktool d app.apk -o decoded_apk
+          echo "Decoding official APK..."
+          apktool d official_psiphon.apk -o decoded_official
 
-      - name: Search and Print Psiphon Keys
+      - name: Run Extraction Script
         run: |
-          echo "=== SEARCHING STRINGS.XML ==="
-          cat decoded_apk/res/values/strings.xml || echo "strings.xml not found"
-          
-          echo "=== SEARCHING ALL XML FILES FOR PUBLIC KEYS ==="
-          grep -rn "MIIC" decoded_apk/ || echo "No MIIC found"
-          
-          echo "=== SEARCHING FOR URLS ==="
-          grep -rn "http" decoded_apk/res/values/ || echo "No URLs found in values"
-          
-          echo "=== LISTING ASSETS ==="
-          find decoded_apk/assets/ -type f 2>/dev/null || echo "No assets folder"
+          python3 - << 'EOF'
+          import os
+          import re
+
+          print("=== Scanning decoded official APK for keys and URLs ===")
+          public_keys = set()
+          url_arrays = set()
+
+          # الگو برای پیدا کردن کلیدهای عمومی (مثل MIIC...)
+          pk_pattern = re.compile(r'MIIC[A-Za-z0-9+/=]{200,}')
+          # الگو برای پیدا کردن آرایه‌های جیسون از URLها
+          url_json_pattern = re.compile(r'\[\s*"https?://[^"]+"(?:\s*,\s*"https?://[^"]+")*\s*\]')
+
+          for root, dirs, files in os.walk('decoded_official'):
+              for file in files:
+                  filepath = os.path.join(root, file)
+                  try:
+                      with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
+                          content = f.read()
+                          
+                          # استخراج کلیدها
+                          for m in pk_pattern.findall(content):
+                              public_keys.add(m)
+                              
+                          # استخراج لینک‌های جیسون
+                          for jm in url_json_pattern.findall(content):
+                              url_arrays.add(jm)
+                  except Exception as e:
+                      pass
+
+          print(f"\n[+] Found {len(public_keys)} Official Public Keys:")
+          for i, pk in enumerate(public_keys):
+              print(f"\n--- Public Key #{i+1} ---\n{pk}")
+
+          print(f"\n[+] Found {len(url_arrays)} URL JSON Arrays:")
+          for i, ua in enumerate(url_arrays):
+              print(f"\n--- URL Array #{i+1} ---\n{ua}")
+          EOF
