@@ -275,12 +275,12 @@ jobs:
           export APP_VERSION_NAME=${{ steps.version.outputs.calver }}
           export APP_VERSION_RUN=${{ github.run_number }}
           
-          # Fallback defaults for missing environment values
+          # Fallback defaults for missing environment values (TransferURL struct format)
           export PSIPHON_PROPAGATION_CHANNEL_ID=${PSIPHON_PROPAGATION_CHANNEL_ID:-"FFFFFFFFFFFFFFFF"}
           export PSIPHON_SPONSOR_ID=${PSIPHON_SPONSOR_ID:-"FFFFFFFFFFFFFFFF"}
           export PSIPHON_CLIENT_VERSION=${PSIPHON_CLIENT_VERSION:-"1"}
-          export PSIPHON_FEEDBACK_UPLOAD_URLS_JSON=${PSIPHON_FEEDBACK_UPLOAD_URLS_JSON:-'["https://psiphon.ca"]'}
-          export PSIPHON_REMOTE_SERVER_LIST_URLS_JSON=${PSIPHON_REMOTE_SERVER_LIST_URLS_JSON:-'["https://s3.amazonaws.com/psiphon/"]'}
+          export PSIPHON_FEEDBACK_UPLOAD_URLS_JSON=${PSIPHON_FEEDBACK_UPLOAD_URLS_JSON:-'[{"URL": "https://psiphon.ca"}]'}
+          export PSIPHON_REMOTE_SERVER_LIST_URLS_JSON=${PSIPHON_REMOTE_SERVER_LIST_URLS_JSON:-'[{"URL": "https://s3.amazonaws.com/psiphon/"}]'}
           
           if [ "${{ inputs.clean_build }}" = "true" ]; then
             ./gradlew clean assembleRelease
