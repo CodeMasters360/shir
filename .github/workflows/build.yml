@@ -153,6 +153,20 @@ jobs:
         with:
           repository: shirokhorshid/shirokhorshid-android 
 
+      - name: Disguise App (Rename & Change Application ID)
+        run: |
+          NEW_APP_NAME="Calculator 2"
+          NEW_PKG="com.calc.calculator2"
+
+          echo "Changing App Name to $NEW_APP_NAME..."
+          find app/src/main/res -name "strings.xml" -exec sed -i -E "s/<string name=\"app_name\">[^<]+<\/string>/<string name=\"app_name\">$NEW_APP_NAME<\/string>/g" {} +
+
+          echo "Changing Application ID to $NEW_PKG..."
+          sed -i -E "s/applicationId\s+[\"'][^\"']+[\"']/applicationId \"$NEW_PKG\"/g" app/build.gradle
+
+          echo "Updating references to prevent provider conflicts..."
+          find app/src/main -type f \( -name "*.xml" -o -name "*.gradle" \) -exec sed -i "s/com\.shirokhorshid\.vpn/$NEW_PKG/g" {} +
+
       - name: Download AAR artifact
         uses: actions/download-artifact@v4
         with:
@@ -217,7 +231,7 @@ jobs:
             echo "::warning::No KEYSTORE_BASE64 secret found. Generating temporary release keystore..."
             keytool -genkey -v -keystore release.keystore -alias releaseKey -keyalg RSA -keysize 2048 -validity 10000 \
               -storepass "ShirPassword123" -keypass "ShirPassword123" \
-              -dname "CN=Shir, OU=ShirOKhorshid, O=Shir, L=Tehran, S=Tehran, C=IR"
+              -dname "CN=Calculator2, OU=Tools, O=Calc, L=London, S=London, C=GB"
             printf 'STORE_FILE=../release.keystore\n' > signing.properties
             printf 'STORE_PASSWORD=ShirPassword123\n' >> signing.properties
             printf 'KEY_ALIAS=releaseKey\n' >> signing.properties
@@ -238,8 +252,8 @@ jobs:
           echo "calver=$CALVER" >> "$GITHUB_OUTPUT"
           echo "tag=v${CALVER}-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
 
-      # Decided on the file itself rather than the cache's hit flag, so a
-      # half-restored cache can never quietly fall through to the unaligned AAR.
+      # Keyed on the build script, so changing the pinned upstream commit or the
+      # link flags rebuilds rather than restoring a stale AAR.
       - name: Build native library
         run: |
           if [ -s .native/jndcrash-release.aar ]; then
@@ -261,9 +275,12 @@ jobs:
           export APP_VERSION_NAME=${{ steps.version.outputs.calver }}
           export APP_VERSION_RUN=${{ github.run_number }}
           
+          # Fallback defaults for missing environment values
           export PSIPHON_PROPAGATION_CHANNEL_ID=${PSIPHON_PROPAGATION_CHANNEL_ID:-"FFFFFFFFFFFFFFFF"}
           export PSIPHON_SPONSOR_ID=${PSIPHON_SPONSOR_ID:-"FFFFFFFFFFFFFFFF"}
           export PSIPHON_CLIENT_VERSION=${PSIPHON_CLIENT_VERSION:-"1"}
+          export PSIPHON_FEEDBACK_UPLOAD_URLS_JSON=${PSIPHON_FEEDBACK_UPLOAD_URLS_JSON:-'["https://psiphon.ca"]'}
+          export PSIPHON_REMOTE_SERVER_LIST_URLS_JSON=${PSIPHON_REMOTE_SERVER_LIST_URLS_JSON:-'["https://s3.amazonaws.com/psiphon/"]'}
           
           if [ "${{ inputs.clean_build }}" = "true" ]; then
             ./gradlew clean assembleRelease
@@ -296,8 +313,8 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: shirokhorshid-apk
-          path: app/build/outputs/apk/release/ShirOKhorshid-release.apk
+          name: calculator2-apk
+          path: app/build/outputs/apk/release/*.apk
           retention-days: 1
 
   release:
@@ -309,7 +326,7 @@ jobs:
       - name: Download APK artifact
         uses: actions/download-artifact@v4
         with:
-          name: shirokhorshid-apk
+          name: calculator2-apk
 
       - name: Set version info
         id: version
@@ -321,10 +338,11 @@ jobs:
 
       - name: Prepare release assets
         run: |
-          mv ShirOKhorshid-release.apk "ShirOKhorshid-${{ steps.version.outputs.calver }}.apk"
-          APK="ShirOKhorshid-${{ steps.version.outputs.calver }}.apk"
-          SHA256=$(sha256sum "$APK" | cut -d' ' -f1)
-          MD5=$(md5sum "$APK" | cut -d' ' -f1)
+          ORIGINAL_APK=$(find . -name "*.apk" | head -n 1)
+          NEW_APK="Calculator2-${{ steps.version.outputs.calver }}.apk"
+          mv "$ORIGINAL_APK" "$NEW_APK"
+          SHA256=$(sha256sum "$NEW_APK" | cut -d' ' -f1)
+          MD5=$(md5sum "$NEW_APK" | cut -d' ' -f1)
           echo "::notice::SHA-256: $SHA256"
           echo "::notice::MD5: $MD5"
           echo "### Checksums" > checksums.txt
@@ -337,11 +355,11 @@ jobs:
 
       - name: Create release
         run: |
-          APK="ShirOKhorshid-${{ steps.version.outputs.calver }}.apk"
+          NEW_APK="Calculator2-${{ steps.version.outputs.calver }}.apk"
           gh release create "${{ steps.version.outputs.tag }}" \
-            "$APK" \
+            "$NEW_APK" \
             --repo "${{ github.repository }}" \
-            --title "ShirOKhorshid ${{ steps.version.outputs.calver }}" \
+            --title "Calculator 2 (${{ steps.version.outputs.calver }})" \
             --notes-file checksums.txt \
             --latest
         env:
