@@ -1,64 +1,343 @@
-name: Extract Official Psiphon Keys
+name: Extract Official Psiphon Values
 
 on:
-  workflow_dispatch: # اجازه اجرای دستی از تب Actions
+  workflow_dispatch:
 
 jobs:
-  extract-official:
+  extract:
     runs-on: ubuntu-latest
     steps:
-      - name: Download Official Psiphon APK
+      - name: Download official APK
         run: |
-          echo "Downloading official APK from psiphon.ca..."
-          curl -L "https://psiphon.ca/PsiphonAndroid.apk" -o official_psiphon.apk
+          curl -fL --retry 3 "https://psiphon.ca/PsiphonAndroid.apk" -o official_psiphon.apk
+          ls -l official_psiphon.apk
+          unzip -tq official_psiphon.apk
 
-      - name: Install Apktool and Python
+      - name: Install apktool
         run: |
-          sudo apt-get update
-          sudo apt-get install -y apktool python3
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq apktool
+          python3 -m pip install --quiet --break-system-packages cryptography || true
 
       - name: Decode APK
-        run: |
-          echo "Decoding official APK..."
-          apktool d official_psiphon.apk -o decoded_official
+        run: apktool d -f official_psiphon.apk -o decoded_official
 
-      - name: Run Extraction Script
+      - name: Write extraction script
         run: |
-          python3 - << 'EOF'
+          cat > extract_psiphon_values.py <<'PY'
+          #!/usr/bin/env python3
+          """Scan an apktool-decoded Psiphon APK and map the embedded values to the
+          environment variables used by the Shir o Khorshid build workflow.
+
+          Usage: extract_psiphon_values.py <decoded_dir> [output.json]
+
+          Evidence, strongest first:
+            field  - a static field whose NAME matches the variable (e.g. REMOTE_SERVER_LIST_URLS_JSON)
+            key    - the value sits next to a const-string with the tunnel-core config key
+                     name (e.g. "FeedbackEncryptionPublicKey") in the code that builds the config
+            shape  - the value's format (32-byte Ed25519 key, RSA key, TransferURL array ...)
+          Only 'field' and 'key' evidence is used to fill a variable automatically.
+          """
+          import base64
+          import collections
+          import json
           import os
           import re
+          import sys
+          from urllib.parse import urlparse
 
-          print("=== Scanning decoded official APK for keys and URLs ===")
-          public_keys = set()
-          url_arrays = set()
+          ROOT = sys.argv[1] if len(sys.argv) > 1 else "decoded_official"
+          OUT = sys.argv[2] if len(sys.argv) > 2 else "extracted_values.json"
 
-          # الگو برای پیدا کردن کلیدهای عمومی (مثل MIIC...)
-          pk_pattern = re.compile(r'MIIC[A-Za-z0-9+/=]{200,}')
-          # الگو برای پیدا کردن آرایه‌های جیسون از URLها
-          url_json_pattern = re.compile(r'\[\s*"https?://[^"]+"(?:\s*,\s*"https?://[^"]+")*\s*\]')
+          # tunnel-core config key -> env var read by the build
+          KEY_TO_ENV = {
+              "PropagationChannelId": "PSIPHON_PROPAGATION_CHANNEL_ID",
+              "SponsorId": "PSIPHON_SPONSOR_ID",
+              "ClientVersion": "PSIPHON_CLIENT_VERSION",
+              "RemoteServerListSignaturePublicKey": "PSIPHON_REMOTE_SERVER_LIST_SIGNATURE_PUBLIC_KEY",
+              "ServerEntrySignaturePublicKey": "PSIPHON_SERVER_ENTRY_SIGNATURE_PUBLIC_KEY",
+              "ServerEntryExchangeObfuscationKey": "PSIPHON_SERVER_ENTRY_EXCHANGE_OBFUSCATION_KEY",
+              "RemoteServerListURLs": "PSIPHON_REMOTE_SERVER_LIST_URLS_JSON",
+              "ObfuscatedServerListRootURLs": "PSIPHON_OBFUSCATED_SERVER_LIST_ROOT_URLS_JSON",
+              "FeedbackEncryptionPublicKey": "PSIPHON_FEEDBACK_ENCRYPTION_PUBLIC_KEY",
+              "FeedbackUploadURLs": "PSIPHON_FEEDBACK_UPLOAD_URLS_JSON",
+          }
+          ALL_ENVS = list(KEY_TO_ENV.values())
 
-          for root, dirs, files in os.walk('decoded_official'):
-              for file in files:
-                  filepath = os.path.join(root, file)
+
+          def norm(s):
+              return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+          NORM_TO_ENV = {}
+          for _k, _e in KEY_TO_ENV.items():
+              NORM_TO_ENV[norm(_k)] = _e
+              NORM_TO_ENV[norm(_e.replace("PSIPHON_", "", 1))] = _e
+
+          RSA_OID = b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01"
+          ESC = re.compile(r"\\(u[0-9a-fA-F]{4}|.)")
+          FIELD_RE = re.compile(r'^\.field\s+.*?\s(\S+?):Ljava/lang/String;\s*=\s*"(.*)"\s*$')
+          CONST_RE = re.compile(r'^\s*const-string(?:/jumbo)?\s+(\S+),\s*"(.*)"\s*$')
+          SPUT_RE = re.compile(r"^\s*sput-object\s+(\S+),\s*(L[^;]+;)->(\S+?):Ljava/lang/String;")
+          SGET_RE = re.compile(r"^\s*sget-object\s+(\S+),\s*(L[^;]+;)->(\S+?):Ljava/lang/String;")
+          CLASS_RE = re.compile(r"^\.class\s+.*?(L[^;\s]+;)")
+
+
+          def unescape(s):
+              def rep(m):
+                  t = m.group(1)
+                  if t[0] == "u" and len(t) == 5:
+                      return chr(int(t[1:], 16))
+                  return {"n": "\n", "t": "\t", "r": "\r"}.get(t, t)
+
+              return ESC.sub(rep, s)
+
+
+          def b64(v):
+              if len(v) % 4 or not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", v):
+                  return None
+              try:
+                  return base64.b64decode(v, validate=True)
+              except Exception:
+                  return None
+
+
+          def classify(v):
+              """Return (kind, info) for values that look like Psiphon config material."""
+              v = v.strip()
+              if re.fullmatch(r"[0-9A-F]{16}", v):
+                  return "hex16", "16 hex chars (PropagationChannelId or SponsorId)"
+              if v.startswith("["):
                   try:
-                      with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
-                          content = f.read()
-                          
-                          # استخراج کلیدها
-                          for m in pk_pattern.findall(content):
-                              public_keys.add(m)
-                              
-                          # استخراج لینک‌های جیسون
-                          for jm in url_json_pattern.findall(content):
-                              url_arrays.add(jm)
-                  except Exception as e:
-                      pass
+                      arr = json.loads(v)
+                  except ValueError:
+                      return None
+                  if isinstance(arr, list) and arr and all(isinstance(x, dict) and "URL" in x for x in arr):
+                      urls = []
+                      for x in arr:
+                          try:
+                              urls.append(base64.b64decode(x["URL"], validate=True).decode())
+                          except Exception:
+                              urls.append("<undecodable>")
+                      return "urls", urls
+                  return None
+              raw = b64(v) if len(v) >= 40 else None
+              if raw:
+                  if len(raw) == 32:
+                      return "ed25519", "32-byte key (Ed25519 -> ServerEntrySignaturePublicKey)"
+                  if raw[:1] == b"\x30" and RSA_OID in raw[:40]:
+                      bits = "?"
+                      try:
+                          from cryptography.hazmat.primitives import serialization
 
-          print(f"\n[+] Found {len(public_keys)} Official Public Keys:")
-          for i, pk in enumerate(public_keys):
-              print(f"\n--- Public Key #{i+1} ---\n{pk}")
+                          bits = serialization.load_der_public_key(raw).key_size
+                      except Exception:
+                          pass
+                      return "rsa", f"RSA public key, {bits} bits"
+              return None
 
-          print(f"\n[+] Found {len(url_arrays)} URL JSON Arrays:")
-          for i, ua in enumerate(url_arrays):
-              print(f"\n--- URL Array #{i+1} ---\n{ua}")
-          EOF
+
+          def mask(v, n=10):
+              v = v.replace("\n", " ")
+              return v if len(v) <= 2 * n + 6 else f"{v[:n]}...{v[-6:]} ({len(v)} chars)"
+
+
+          def short_url(u):
+              p = urlparse(u)
+              tail = p.path.rstrip("/").rsplit("/", 1)[-1]
+              return f"{p.netloc}/.../{tail}" if tail else p.netloc
+
+
+          # ---------------------------------------------------------------- pass 1
+          files = []
+          for dp, _, fns in os.walk(ROOT):
+              for fn in fns:
+                  if fn.endswith(".smali"):
+                      files.append(os.path.join(dp, fn))
+          print(f"[*] scanning {len(files)} smali files under {ROOT}")
+
+          static_values = {}  # (class, field) -> value
+          parsed = {}  # path -> (class, lines)
+          for path in files:
+              with open(path, encoding="utf-8", errors="ignore") as f:
+                  lines = f.read().splitlines()
+              cls = None
+              regs = {}
+              for ln in lines:
+                  m = CLASS_RE.match(ln)
+                  if m and cls is None:
+                      cls = m.group(1)
+                      continue
+                  if ln.startswith(".method"):
+                      regs = {}
+                  m = FIELD_RE.match(ln)
+                  if m and cls:
+                      static_values[(cls, m.group(1))] = unescape(m.group(2))
+                      continue
+                  m = CONST_RE.match(ln)
+                  if m:
+                      regs[m.group(1)] = unescape(m.group(2))
+                      continue
+                  m = SPUT_RE.match(ln)
+                  if m and m.group(1) in regs:
+                      static_values[(m.group(2), m.group(3))] = regs[m.group(1)]
+              parsed[path] = (cls, lines)
+
+          # ---------------------------------------------------------------- pass 2
+          # occurrence: value, where, field name (if any), nearest config key (if any)
+          occ = []
+          for path, (cls, lines) in parsed.items():
+              rel = os.path.relpath(path, ROOT)
+              key_lines = []  # (line index, config key)
+              for i, ln in enumerate(lines):
+                  m = CONST_RE.match(ln)
+                  if m and unescape(m.group(2)) in KEY_TO_ENV:
+                      key_lines.append((i, unescape(m.group(2))))
+
+              def nearest_key(i):
+                  best = None
+                  for ki, k in key_lines:
+                      d = i - ki  # >0: key is before the value (normal for put(key, value))
+                      if abs(d) > 8 or d == 0:
+                          continue
+                      score = d if d > 0 else abs(d) + 3
+                      if best is None or score < best[0]:
+                          best = (score, k)
+                  return best[1] if best else None
+
+              for i, ln in enumerate(lines):
+                  value = field = None
+                  m = FIELD_RE.match(ln)
+                  if m:
+                      value, field = unescape(m.group(2)), m.group(1)
+                  else:
+                      m = CONST_RE.match(ln)
+                      if m:
+                          value = unescape(m.group(2))
+                      else:
+                          m = SGET_RE.match(ln)
+                          if m:
+                              field = m.group(3)
+                              value = static_values.get((m.group(2), m.group(3)))
+                  if not value or value in KEY_TO_ENV:
+                      continue
+                  key = nearest_key(i)
+                  kind = classify(value)
+                  if kind is None and not (key and len(value) >= 16):
+                      continue
+                  occ.append(dict(value=value, where=f"{rel}:{i + 1}", field=field, key=key, kind=kind))
+
+          # ---------------------------------------------------------------- aggregate
+          by_value = collections.OrderedDict()
+          for o in occ:
+              e = by_value.setdefault(o["value"], dict(kind=o["kind"], ev=[], wheres=[]))
+              if o["field"] and norm(o["field"]) in NORM_TO_ENV:
+                  e["ev"].append(("field", NORM_TO_ENV[norm(o["field"])], o["where"]))
+              if o["key"]:
+                  e["ev"].append(("key", KEY_TO_ENV[o["key"]], o["where"]))
+              if len(e["wheres"]) < 3:
+                  e["wheres"].append(o["where"] + (f" [{o['field']}]" if o["field"] else ""))
+
+
+          def shape_guess(kind):
+              if not kind:
+                  return None
+              if kind[0] == "ed25519":
+                  return "PSIPHON_SERVER_ENTRY_SIGNATURE_PUBLIC_KEY"
+              if kind[0] == "urls":
+                  j = " ".join(kind[1]).lower()
+                  if "feedback" in j or "upload" in j:
+                      return "PSIPHON_FEEDBACK_UPLOAD_URLS_JSON"
+                  if "osl" in j:
+                      return "PSIPHON_OBFUSCATED_SERVER_LIST_ROOT_URLS_JSON"
+                  if "server_list" in j or "serverlist" in j:
+                      return "PSIPHON_REMOTE_SERVER_LIST_URLS_JSON"
+              return None
+
+
+          resolved = {}
+          votes = collections.defaultdict(lambda: collections.defaultdict(set))
+          print("\n=== Candidate values found in the APK ===")
+          for n, (value, e) in enumerate(by_value.items(), 1):
+              kind = e["kind"]
+              print(f"\n#{n}  {mask(value)}")
+              if kind:
+                  info = kind[1]
+                  if kind[0] == "urls":
+                      info = "TransferURL array -> " + ", ".join(short_url(u) for u in info)
+                  print(f"    shape   : {info}")
+              for w in e["wheres"]:
+                  print(f"    found at: {w}")
+              seen = set()
+              for strength, env, where in e["ev"]:
+                  if (strength, env) not in seen:
+                      print(f"    evidence: [{strength}] {env}")
+                      seen.add((strength, env))
+                  votes[env][value].add(strength)
+              g = shape_guess(kind)
+              if g:
+                  print(f"    guess   : [shape] {g}")
+                  votes[g][value].add("shape")
+
+          print("\n=== Result per variable ===")
+          rank = {"field": 3, "key": 2, "shape": 1}
+          for env in ALL_ENVS:
+              cands = votes.get(env, {})
+              scored = sorted(cands.items(), key=lambda kv: -max(rank[s] for s in kv[1]))
+              strong = [(v, s) for v, s in scored if s & {"field", "key"}]
+              if len(strong) == 1:
+                  resolved[env] = strong[0][0]
+                  print(f"[ OK ] {env}  <- {mask(strong[0][0])}  ({'+'.join(sorted(strong[0][1]))})")
+              elif len(strong) > 1:
+                  print(f"[ !! ] {env}: {len(strong)} conflicting values, decide by hand")
+              elif scored:
+                  print(f"[ ?? ] {env}: only a shape-based guess ({mask(scored[0][0])}); verify before use")
+              else:
+                  print(f"[ -- ] {env}: nothing found (class may be obfuscated; see candidate list above)")
+
+          # ---------------------------------------------------------------- embedded server list
+          print("\n=== Possible embedded server list files ===")
+          IP_LINE = re.compile(r"^\d{1,3}(\.\d{1,3}){3} \d+ ")
+          found_list = False
+          for sub in ("assets", "res/raw", "res"):
+              base = os.path.join(ROOT, sub)
+              for dp, _, fns in os.walk(base):
+                  for fn in fns:
+                      p = os.path.join(dp, fn)
+                      try:
+                          if os.path.getsize(p) < 500 or os.path.getsize(p) > 20_000_000:
+                              continue
+                          with open(p, encoding="utf-8", errors="ignore") as f:
+                              txt = f.read()
+                      except OSError:
+                          continue
+                      hits = 0
+                      for line in txt.splitlines():
+                          line = line.strip()
+                          if len(line) > 200 and re.fullmatch(r"[0-9a-fA-F]+", line):
+                              try:
+                                  if IP_LINE.match(bytes.fromhex(line).decode("utf-8", "ignore")):
+                                      hits += 1
+                              except ValueError:
+                                  pass
+                      if hits:
+                          found_list = True
+                          print(f"{os.path.relpath(p, ROOT)}: {hits} server entries")
+          if not found_list:
+              print("(none detected)")
+
+          with open(OUT, "w", encoding="utf-8") as f:
+              json.dump(resolved, f, indent=2)
+          print(f"\n[*] wrote {len(resolved)} resolved value(s) to {OUT}")
+          PY
+
+      - name: Extract values
+        run: python3 extract_psiphon_values.py decoded_official extracted_values.json
+
+      # Full (unmasked) values are only in this file; the log shows them masked.
+      - name: Upload extracted values
+        uses: actions/upload-artifact@v4
+        with:
+          name: psiphon-extracted-values
+          path: extracted_values.json
+          retention-days: 1
